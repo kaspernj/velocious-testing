@@ -32,8 +32,8 @@ import { compareTimingManifestPaths } from "./timing-manifest.js"
 /** @typedef {{path: string, importMs: number, hooksMs: number, testsMs: number, attemptsMs: number, totalMs: number}} TestProfileFileAggregate */
 /** @typedef {{id: string, parentId: string | undefined, file: string, line: number | undefined}} TestProfileScope */
 /** @typedef {{id: string, file: string, line: number | undefined, durationMs: number, attempts: TestProfileAttemptRecord[]}} TestProfileTestRecord */
-/** @typedef {{hash: string, operation: string, count: number, failedCount: number, totalMs: number, maxMs: number}} TestProfileQueryFingerprint */
-/** @typedef {ProfileDatabaseAggregate & {fingerprints: TestProfileQueryFingerprint[], transactions: {start: ProfileActionAggregate, commit: ProfileActionAggregate, rollback: ProfileActionAggregate}}} TestProfileDatabase */
+/** @typedef {{hash: string, operation: string, count: number, countError: number, failedCount: number, failedCountError: number, totalMs: number, totalMsError: number, maxMs: number}} TestProfileQueryFingerprint */
+/** @typedef {ProfileDatabaseAggregate & {fingerprints: TestProfileQueryFingerprint[], fingerprintAttribution: {limit: number, approximate: boolean, omittedQueryCount: number, omittedFailedQueryCount: number, omittedTotalMs: number}, transactions: {start: ProfileActionAggregate, commit: ProfileActionAggregate, rollback: ProfileActionAggregate}}} TestProfileDatabase */
 /**
  * @typedef {object} TestProfileDocument
  * @property {"velocious.test-profile"} schema
@@ -219,8 +219,12 @@ export default class TestProfiler {
     /** @type {Set<string>} */
     this._customActivityNames = new Set()
     this._database = this.emptyDatabaseAggregate()
-    /** @type {Map<string, {hash: string, operation: string, count: number, failedCount: number, totalMs: number, maxMs: number}>} */
+    /** @type {Map<string, TestProfileQueryFingerprint>} */
     this._queryFingerprints = new Map()
+    /** @type {string[]} */
+    this._queryFingerprintHeap = []
+    /** @type {Map<string, number>} */
+    this._queryFingerprintHeapIndexes = new Map()
     this._transactions = {
       start: this.phaseAggregateShape(),
       commit: this.phaseAggregateShape(),
@@ -553,11 +557,37 @@ export default class TestProfiler {
         hash: sqlFingerprint,
         operation: safeOperation,
         count: 0,
+        countError: 0,
         failedCount: 0,
+        failedCountError: 0,
         totalMs: 0,
+        totalMsError: 0,
         maxMs: 0
       }
       this._queryFingerprints.set(fingerprintKey, fingerprint)
+      this._pushQueryFingerprintHeap(fingerprintKey)
+    } else if (!fingerprint) {
+      const minimumKey = this._queryFingerprintHeap[0]
+      const minimum = minimumKey === undefined ? undefined : this._queryFingerprints.get(minimumKey)
+      if (minimum && minimumKey !== undefined) {
+        this._queryFingerprints.delete(minimumKey)
+        this._queryFingerprintHeapIndexes.delete(minimumKey)
+        fingerprint = {
+          hash: sqlFingerprint,
+          operation: safeOperation,
+          count: minimum.count,
+          countError: minimum.count,
+          failedCount: minimum.failedCount,
+          failedCountError: minimum.failedCount,
+          totalMs: minimum.totalMs,
+          totalMsError: minimum.totalMs,
+          maxMs: safeDurationMs
+        }
+        this._queryFingerprints.set(fingerprintKey, fingerprint)
+        this._queryFingerprintHeap[0] = fingerprintKey
+        this._queryFingerprintHeapIndexes.set(fingerprintKey, 0)
+        this._siftQueryFingerprintHeapDown(0)
+      }
     }
 
     if (fingerprint) {
@@ -565,7 +595,81 @@ export default class TestProfiler {
       if (failed) fingerprint.failedCount++
       fingerprint.totalMs += safeDurationMs
       fingerprint.maxMs = Math.max(fingerprint.maxMs, safeDurationMs)
+      this._siftQueryFingerprintHeapDown(this._queryFingerprintHeapIndexes.get(fingerprintKey) ?? 0)
     }
+  }
+
+  /**
+   * Adds a fingerprint key to the bounded min-heap.
+   * @param {string} key - Fingerprint key.
+   * @returns {void}
+   */
+  _pushQueryFingerprintHeap(key) {
+    const index = this._queryFingerprintHeap.length
+    this._queryFingerprintHeap.push(key)
+    this._queryFingerprintHeapIndexes.set(key, index)
+    this._siftQueryFingerprintHeapUp(index)
+  }
+
+  /**
+   * Restores the heap after an entry's estimated weight increases.
+   * @param {number} index - Entry index.
+   * @returns {void}
+   */
+  _siftQueryFingerprintHeapDown(index) {
+    while (true) {
+      const left = index * 2 + 1
+      const right = left + 1
+      let smallest = index
+      if (left < this._queryFingerprintHeap.length && this.queryFingerprintHeapLess(left, smallest)) smallest = left
+      if (right < this._queryFingerprintHeap.length && this.queryFingerprintHeapLess(right, smallest)) smallest = right
+      if (smallest === index) return
+      this._swapQueryFingerprintHeap(index, smallest)
+      index = smallest
+    }
+  }
+
+  /**
+   * Restores the heap after a new entry is appended.
+   * @param {number} index - Entry index.
+   * @returns {void}
+   */
+  _siftQueryFingerprintHeapUp(index) {
+    while (index > 0) {
+      const parent = Math.floor((index - 1) / 2)
+      if (!this.queryFingerprintHeapLess(index, parent)) return
+      this._swapQueryFingerprintHeap(index, parent)
+      index = parent
+    }
+  }
+
+  /**
+   * Compares two heap nodes by estimated time and stable key.
+   * @param {number} leftIndex - Left heap index.
+   * @param {number} rightIndex - Right heap index.
+   * @returns {boolean} - Whether the left node sorts first.
+   */
+  queryFingerprintHeapLess(leftIndex, rightIndex) {
+    const leftKey = this._queryFingerprintHeap[leftIndex]
+    const rightKey = this._queryFingerprintHeap[rightIndex]
+    const left = this._queryFingerprints.get(leftKey)
+    const right = this._queryFingerprints.get(rightKey)
+    return Boolean(left && right && (left.totalMs < right.totalMs || (left.totalMs === right.totalMs && leftKey < rightKey)))
+  }
+
+  /**
+   * Swaps heap nodes and their index lookup.
+   * @param {number} leftIndex - Left heap index.
+   * @param {number} rightIndex - Right heap index.
+   * @returns {void}
+   */
+  _swapQueryFingerprintHeap(leftIndex, rightIndex) {
+    const leftKey = this._queryFingerprintHeap[leftIndex]
+    const rightKey = this._queryFingerprintHeap[rightIndex]
+    this._queryFingerprintHeap[leftIndex] = rightKey
+    this._queryFingerprintHeap[rightIndex] = leftKey
+    this._queryFingerprintHeapIndexes.set(leftKey, rightIndex)
+    this._queryFingerprintHeapIndexes.set(rightKey, leftIndex)
   }
 
   /**
@@ -699,8 +803,15 @@ export default class TestProfiler {
             maxMs: roundProfileDuration(fingerprint.maxMs)
           }))
           .sort((fingerprintA, fingerprintB) => {
-            return fingerprintA.operation.localeCompare(fingerprintB.operation) || fingerprintA.hash.localeCompare(fingerprintB.hash)
+            return fingerprintB.totalMs - fingerprintA.totalMs || fingerprintA.operation.localeCompare(fingerprintB.operation) || fingerprintA.hash.localeCompare(fingerprintB.hash)
           }),
+        fingerprintAttribution: {
+          limit: 50,
+          approximate: this._database.queryCount > this._queryFingerprints.size,
+          omittedQueryCount: [...this._queryFingerprints.values()].reduce((sum, fingerprint) => sum + fingerprint.countError, 0),
+          omittedFailedQueryCount: [...this._queryFingerprints.values()].reduce((sum, fingerprint) => sum + fingerprint.failedCountError, 0),
+          omittedTotalMs: roundProfileDuration([...this._queryFingerprints.values()].reduce((sum, fingerprint) => sum + fingerprint.totalMsError, 0))
+        },
         transactions: {
           start: this.publicActionAggregate(this._transactions.start),
           commit: this.publicActionAggregate(this._transactions.commit),
