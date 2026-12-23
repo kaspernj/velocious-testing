@@ -28,6 +28,7 @@ export {
   stringMatching,
   waitForEvent
 } from "./matchers.js"
+export {assert} from "./assert.js"
 export {createMockScope, mock} from "./mocks.js"
 export {createFakeTimers} from "./fake-timers.js"
 export {withTestCleanup} from "./test-cleanup.js"
