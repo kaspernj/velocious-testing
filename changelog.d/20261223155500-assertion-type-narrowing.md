@@ -1,0 +1,1 @@
+Add a browser-safe `assert(value, message?)` that throws on falsy values and narrows their type through an `asserts value` declaration, giving consumers a drop-in replacement for the `node:assert/strict` type guard without a Node built-in dependency.
