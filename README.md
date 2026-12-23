@@ -2,6 +2,8 @@
 
 An independently versioned, ESM-only testing DSL and standalone runner. This package is independent of Velocious: it has no dependency, peer dependency, runtime import, or dynamic resolution of the `velocious` package.
 
+Opt-in Node test profiles include bounded, time-weighted SQL fingerprint heavy hitters. See [test profiling](docs/test-profiling.md) for estimate bounds, exact aggregate fields, and the overhead benchmark.
+
 ## Install and use
 
 ```sh

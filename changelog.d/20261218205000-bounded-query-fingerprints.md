@@ -1,0 +1,1 @@
+Node test profiles now retain up to 50 SQL fingerprint heavy hitters by estimated accumulated time, including expensive families that arrive late. Fingerprint output includes count and time error bounds plus omitted approximation metadata; exact database-wide query aggregates remain unchanged. See `docs/test-profiling.md` and `npm run benchmark:profiler`.

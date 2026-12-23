@@ -13,6 +13,19 @@ velocious-test --profile-json tmp/profile.json --timing-manifest-output tmp/timi
 
 The profile contains aggregate selection metadata, real and process-CPU phase totals, portable file weights, opaque test/scope IDs, attempts and spans, allowlisted query-operation/fingerprint aggregates, numeric transaction/pool aggregates, and an unattributed-late-event count. It never stores SQL, binds, database names, credentials, hosts, tenants, stacks, or errors as profiling payload fields. Source paths under the project are portable; external source paths are opaque truncated SHA-256 identifiers.
 
+Database fingerprints use a bounded, weighted Space-Saving sketch with a limit of 50. `database.fingerprints` is sorted by estimated accumulated milliseconds descending, then operation and hash. Late expensive query families can enter the retained set. Each fingerprint's `count`, `failedCount`, and `totalMs` are estimates; `countError`, `failedCountError`, and `totalMsError` bound their possible overestimate, while `maxMs` is the maximum observed since that fingerprint entered the sketch. `database.fingerprintAttribution` reports the limit, whether the sketch has seen more queries than retained entries, and the sum of count/time error bounds as `omittedQueryCount`, `omittedFailedQueryCount`, and `omittedTotalMs`. Those omitted values are approximate bounds, not exact per-fingerprint attribution. Database-wide `queryCount`, `failedQueryCount`, `totalMs`, and `maxMs` remain exact aggregates. Consumers should use the global totals for exact accounting and the sorted fingerprint estimates to find likely dominant query families.
+
+Measure collector overhead with `npm run benchmark:profiler`. It runs a bounded single-family workload and a high-cardinality workload and reports elapsed time and throughput; compare on the same host and Node version when evaluating changes.
+
+On Node v26.5.1, five runs of 200,000 queries gave these median throughputs on the same host:
+
+| Workload | Before | With bounded heavy hitters |
+| --- | ---: | ---: |
+| 1 fingerprint family | 4.76M queries/s | 4.59M queries/s |
+| 10,000 fingerprint families | 3.98M queries/s | 0.74M queries/s |
+
+The single-family collector cost was about 4% in this run. High-cardinality churn costs more because a new family must compete for one of the bounded candidate slots; treat the number as a stress-case measurement and compare against real workload cardinality before rollout.
+
 ## Context adapter
 
 The collector receives a narrow context adapter rather than a framework configuration:

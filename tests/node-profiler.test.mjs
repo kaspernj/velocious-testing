@@ -161,7 +161,7 @@ describe("Node test profiler", () => {
     })
     const span = profile.tests[0].attempts[0].spans[0]
 
-    assert.deepEqual(profile.database.fingerprints.map(({operation}) => operation), ["SELECT", "UNKNOWN"])
+    assert.deepEqual(profile.database.fingerprints.map(({operation}) => operation), ["UNKNOWN", "SELECT"])
     assert.equal(profile.database.queryCount, 2)
     assert.equal(profile.database.failedQueryCount, 1)
     assert.equal(profile.database.transactions.start.count, 1)
@@ -173,6 +173,57 @@ describe("Node test profiler", () => {
     assert.equal(profile.pools[0].peakLiveConnections, 3)
     assert.equal(span.pools[0].identifier, "default")
     assert.doesNotMatch(JSON.stringify(profile), /SENSITIVE_TOKEN/u)
+  })
+
+  it("keeps bounded, time-weighted SQL fingerprint heavy hitters including late arrivals", async () => {
+    const adapter = profileContextAdapter()
+    const profiler = new TestProfiler({contextAdapter: adapter, projectDirectory: process.cwd()})
+    const attempt = startAttempt(profiler)
+
+    await profiler.runAttempt(attempt, async () => {
+      await profiler.runSpan({phase: "test body"}, async () => {
+        const context = adapter.current()
+        for (let index = 0; index < 1200; index += 1) {
+          profiler.recordDatabaseQuery(context, {
+            durationMs: index < 80 ? 1 : 0.1,
+            failed: index === 1,
+            sqlFingerprint: `hash:${String(index).padStart(4, "0")}`,
+            sqlOperation: "SELECT"
+          })
+        }
+        for (let index = 0; index < 3; index += 1) {
+          profiler.recordDatabaseQuery(context, {
+            durationMs: 200 + index,
+            failed: index === 2,
+            sqlFingerprint: "hash:late-ddl",
+            sqlOperation: "ALTER"
+          })
+        }
+      })
+    })
+    profiler.finishAttempt(attempt, "passed")
+    const profile = profiler.finish({
+      counts: {discovered: 1, executed: 1, failed: 0, passed: 1},
+      focused: false,
+      status: "passed"
+    })
+    const fingerprints = profile.database.fingerprints
+
+    assert.equal(fingerprints.length, 50)
+    assert.equal(fingerprints[0].hash, "hash:late-ddl")
+    assert.ok(fingerprints[0].totalMs >= 603)
+    assert.ok(fingerprints[0].count >= 3)
+    assert.equal(fingerprints[0].failedCount, 1)
+    assert.equal(fingerprints[0].maxMs, 202)
+    assert.equal(profile.database.queryCount, 1203)
+    assert.equal(profile.database.failedQueryCount, 2)
+    assert.equal(profile.database.fingerprintAttribution.limit, 50)
+    assert.equal(profile.database.fingerprintAttribution.approximate, true)
+    assert.ok(profile.database.fingerprintAttribution.omittedTotalMs >= 0)
+    assert.ok(profile.database.fingerprintAttribution.omittedQueryCount > 0)
+    assert.ok(fingerprints.every((fingerprint) => Number.isFinite(fingerprint.totalMsError) && Number.isFinite(fingerprint.countError)))
+    assert.deepEqual(fingerprints, [...fingerprints].sort((a, b) => b.totalMs - a.totalMs || a.operation.localeCompare(b.operation) || a.hash.localeCompare(b.hash)))
+    assert.doesNotMatch(JSON.stringify(profile), /ALTER TABLE secret|private_column/u)
   })
 
   it("uses portable paths in the project and hashes external source paths", () => {

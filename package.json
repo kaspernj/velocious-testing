@@ -74,6 +74,7 @@
     "eslint": "eslint src tests scripts",
     "lint": "npm run eslint",
     "typecheck": "tsc --noEmit",
+    "benchmark:profiler": "node scripts/benchmark-test-profiler.js",
     "check": "npm run lint && npm run typecheck && npm test",
     "verify:docker-dev-environment": "node scripts/verify-docker-dev-environment.js",
     "prepack": "npm run build",
